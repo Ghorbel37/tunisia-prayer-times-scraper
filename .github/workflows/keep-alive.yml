@@ -1,0 +1,25 @@
+name: Keep alive
+
+# GitHub disables scheduled workflows after 60 days without repository activity,
+# which would skip the yearly scrape. Enabling them again each month restarts that timer.
+
+on:
+  schedule:
+    # The 1st of every month at 05:00 UTC
+    - cron: "0 5 1 * *"
+  workflow_dispatch:
+
+permissions:
+  actions: write
+
+jobs:
+  keep-alive:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Enable the scheduled workflows again
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          for workflow in yearly-scrape.yml keep-alive.yml; do
+            gh api --method PUT "repos/$GITHUB_REPOSITORY/actions/workflows/$workflow/enable"
+          done
