@@ -82,9 +82,15 @@ jobs:
           fi
           ZIP="prayer_times_tunisia_$YEAR.zip"
           zip -j "$ZIP" $FILES
+          NOTES="Prayer times for $YEAR for the main city of all 24 Tunisian governorates, scraped from meteo.tn.
+
+          - \`$ZIP\`: all 24 files in one download
+          - \`prayer_times_tunisia_<zone>_$YEAR.csv\`: one file per governorate
+
+          Columns: DATE, FAJR, SUNRISE, DHUHR, ASR, MAGHRIB, ISHA (times in HH:MM)."
           if gh release view "$YEAR" > /dev/null 2>&1; then
             gh release upload "$YEAR" "$ZIP" $FILES --clobber
           else
             gh release create "$YEAR" "$ZIP" $FILES --target main --title "Prayer times $YEAR" \
-              --notes "Prayer times for $YEAR for the main city of all 24 Tunisian governorates, scraped from meteo.tn. The zip holds all 24 files; each CSV has the columns DATE, FAJR, SUNRISE, DHUHR, ASR, MAGHRIB, ISHA."
+              --notes "$NOTES"
           fi
