@@ -129,6 +129,8 @@ It exits with an error if any day could not be fetched completely, so a broken y
 
 The [Yearly prayer times](.github/workflows/yearly-scrape.yml) workflow runs every year on 1 January, scrapes that year for the main city of every governorate and commits the CSVs to `data/`, so the repository builds up a dataset over the years. Once every governorate has a file for the new year, it copies them to `data/_latest` (where the links above point) and updates the year shown above. It can also be started by hand from the Actions tab, with a year and one or more zones of your choice (for example `tunis, ariana`).
 
+If meteo.tn is not responding, the script stops within a minute instead of retrying every zone; if the site goes down during a run, it stops after 3 failed days in a row and lists the zones left to scrape. meteo.tn may not answer GitHub's servers, in which case the script has to be run from a computer in Tunisia.
+
 ## Output
 
 The script generates a CSV file with the following columns (real values for Tunis):

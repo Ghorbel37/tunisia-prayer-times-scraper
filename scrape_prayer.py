@@ -22,6 +22,16 @@ SESSION = requests.Session()
 SESSION.mount("https://", HTTPAdapter(max_retries=Retry(
     total=5, backoff_factor=5, status_forcelist=[429, 500, 502, 503, 504])))
 
+# Errors that mean meteo.tn itself is not answering (not just a bad page for one day)
+SITE_DOWN_ERRORS = (requests.ConnectionError, requests.Timeout, requests.exceptions.RetryError)
+# Stop the run after this many days in a row fail with one of them
+MAX_DAYS_DOWN = 3
+
+
+class SiteDownError(Exception):
+    """meteo.tn stopped answering, so there is no point in trying the remaining days."""
+
+
 # Every governorate and delegation listed on https://www.meteo.tn/fr/heures-prieres
 ZONES_FILE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "zones.json")
 with open(ZONES_FILE, encoding="utf-8") as f:
@@ -182,6 +192,22 @@ def year_files(year, output_dir="data"):
     return files if all(os.path.exists(f) for f in files) else None
 
 
+def site_responds(url, tries=3, wait=5):
+    """Quickly check that meteo.tn answers (under a minute), without the long retries of SESSION."""
+    for attempt in range(1, tries + 1):
+        try:
+            status = requests.get(url, timeout=10).status_code
+            if status < 500:
+                return True
+            problem = f"HTTP {status}"
+        except requests.RequestException as e:
+            problem = type(e).__name__
+        print(f"meteo.tn is not responding (try {attempt}/{tries}): {problem}")
+        if attempt < tries:
+            time.sleep(wait)
+    return False
+
+
 def get_data(url):
     """Fetch a meteo.tn URL (retrying failed requests) and return its "data" part, or {}."""
     resp = SESSION.get(url, timeout=10)
@@ -214,6 +240,7 @@ def scrape_full_timetable(year, gov, deleg, name, output_dir, delay=0.2):
 
     Waits about `delay` seconds between days. Days that fail keep their values from an
     existing file. Returns True if every day is complete, False otherwise.
+    Raises SiteDownError, writing nothing, if meteo.tn stops answering for several days in a row.
     """
     start_date = date(year, 1, 1)
     end_date = date(year, 12, 31)
@@ -227,11 +254,13 @@ def scrape_full_timetable(year, gov, deleg, name, output_dir, delay=0.2):
 
     rows = []
     missing = []
+    days_down = 0
     current_date = start_date
     while current_date <= end_date:
         date_str = current_date.strftime("%Y-%m-%d")
         try:
             row = fetch_day(current_date, gov, deleg)
+            days_down = 0
             if all(row.get(col) for col in COLUMNS):
                 print(f"Saved: {date_str}")
             else:
@@ -242,8 +271,11 @@ def scrape_full_timetable(year, gov, deleg, name, output_dir, delay=0.2):
             missing.append(date_str)
             rows.append({"DATE": date_str})
             print(f"Failed to fetch {date_str}: {e}")
+            days_down = days_down + 1 if isinstance(e, SITE_DOWN_ERRORS) else 0
+            if days_down == MAX_DAYS_DOWN:
+                raise SiteDownError(f"no answer for {days_down} days in a row") from e
 
-        if current_date == start_date and missing:
+        if current_date == start_date and missing and not days_down:
             print(f"No data for {date_str}; check the zone ids. Nothing written.")
             return False
 
@@ -282,18 +314,34 @@ def scrape_full_timetable(year, gov, deleg, name, output_dir, delay=0.2):
     return True
 
 
+def main():
+    """Scrape the zones given on the command line and return the exit code (0 if all complete)."""
+    args = parse_args()
+    gov, deleg, _ = args.targets[0]
+    if not site_responds(PRAYER_URL.format(date=f"{args.year}-01-01", gov=gov, deleg=deleg)):
+        print("Stopped: meteo.tn is not responding from this connection. Nothing was scraped.")
+        return 1
+
+    failed = []
+    for i, (gov, deleg, name) in enumerate(args.targets):
+        try:
+            if not scrape_full_timetable(args.year, gov, deleg, name, args.output_dir, args.delay):
+                failed.append(name)
+        except SiteDownError as e:
+            print(f"Stopped: meteo.tn is not responding anymore ({e}). Nothing written for {name}.")
+            failed += [target[2] for target in args.targets[i:]]
+            break
+    if failed and len(args.targets) > 1:
+        print(f"Incomplete zones: {', '.join(failed)}")
+    return 1 if failed else 0
+
+
 if __name__ == "__main__":
     # Show the "Retrying ..." lines that requests logs when a request fails
     logging.basicConfig(format="  %(message)s")
     try:
-        args = parse_args()
-        failed = [name for gov, deleg, name in args.targets
-                  if not scrape_full_timetable(args.year, gov, deleg, name, args.output_dir,
-                                               args.delay)]
+        sys.exit(main())
     except (KeyboardInterrupt, EOFError):
         # Ctrl+C (or closing the input in the menus) stops quietly instead of printing a traceback
         print("\nCancelled.")
         sys.exit(1)
-    if failed and len(args.targets) > 1:
-        print(f"Incomplete zones: {', '.join(failed)}")
-    sys.exit(1 if failed else 0)

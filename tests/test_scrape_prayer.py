@@ -10,6 +10,8 @@ from contextlib import redirect_stderr, redirect_stdout
 from datetime import date
 from unittest import mock
 
+import requests
+
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 import scrape_prayer  # noqa: E402
 
@@ -215,6 +217,75 @@ class ScrapeTest(unittest.TestCase):
 
         self.assertFalse(self.scrape(fetch))
         self.assertEqual(os.listdir(os.path.join(self.out, "Tunis_Carthage")), [])
+
+
+    def test_stops_when_the_site_goes_down(self):
+        self.assertTrue(self.scrape(full_day))
+        asked = []
+
+        def fetch(day, gov, deleg):
+            asked.append(day)
+            if day >= date(2026, 3, 1):
+                raise requests.ConnectionError("down")
+            return full_day(day, gov, deleg) | {"FAJR": "06:00"}
+
+        with self.assertRaises(scrape_prayer.SiteDownError):
+            self.scrape(fetch)
+        self.assertEqual(asked[-1], date(2026, 3, 3))
+        self.assertEqual(self.read_csv()[0]["FAJR"], "05:00")  # the earlier file is untouched
+
+    def test_short_outages_do_not_stop_the_run(self):
+        def fetch(day, gov, deleg):
+            if day.day in (10, 11):
+                raise requests.ConnectionError("dropped")
+            return full_day(day, gov, deleg)
+
+        self.assertFalse(self.scrape(fetch))
+        self.assertEqual(len(self.read_csv()), 365)
+
+
+class SiteRespondsTest(unittest.TestCase):
+    def check(self, *answers):
+        with mock.patch.object(scrape_prayer.requests, "get", side_effect=answers) as get, \
+                mock.patch.object(scrape_prayer.time, "sleep"), redirect_stdout(io.StringIO()):
+            return scrape_prayer.site_responds("https://example.test"), get.call_count
+
+    def test_answers(self):
+        self.assertEqual(self.check(mock.Mock(status_code=200)), (True, 1))
+
+    def test_answers_on_a_later_try(self):
+        self.assertEqual(self.check(requests.ConnectTimeout(), mock.Mock(status_code=503),
+                                    mock.Mock(status_code=200)), (True, 3))
+
+    def test_never_answers(self):
+        self.assertEqual(self.check(*[requests.ConnectTimeout()] * 3), (False, 3))
+
+
+class MainTest(unittest.TestCase):
+    def run_main(self, responds, scrape):
+        out = io.StringIO()
+        with mock.patch.object(sys, "argv", ["scrape_prayer.py", "--zone", "tunis,sfax,beja"]), \
+                mock.patch.object(scrape_prayer, "site_responds", return_value=responds), \
+                mock.patch.object(scrape_prayer, "scrape_full_timetable", scrape), \
+                redirect_stdout(out):
+            return scrape_prayer.main(), out.getvalue()
+
+    def test_nothing_is_scraped_when_the_site_is_down(self):
+        scrape = mock.Mock()
+        code, out = self.run_main(False, scrape)
+        self.assertEqual(code, 1)
+        self.assertIn("not responding", out)
+        scrape.assert_not_called()
+
+    def test_site_down_midway_skips_the_other_zones(self):
+        scrape = mock.Mock(side_effect=[True, scrape_prayer.SiteDownError("down")])
+        code, out = self.run_main(True, scrape)
+        self.assertEqual(code, 1)
+        self.assertEqual(scrape.call_count, 2)
+        self.assertIn("Incomplete zones: sfax, beja", out)
+
+    def test_all_complete(self):
+        self.assertEqual(self.run_main(True, mock.Mock(return_value=True))[0], 0)
 
 
 class YearFilesTest(unittest.TestCase):
