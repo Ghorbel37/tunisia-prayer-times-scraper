@@ -41,7 +41,7 @@ This script fetches daily prayer times and sunrise information for a full year f
 
 ## Ready-made data
 
-Prayer times for 2026, one file per governorate (its main city):
+Prayer times for 2027, one file per governorate (its main city):
 
 | | | | |
 |---|---|---|---|
